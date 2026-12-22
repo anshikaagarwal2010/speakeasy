@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SpeakEasy — Voice Flashcards</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'Segoe UI', system-ui, sans-serif; background:#f6f7fb; color:#21252b; min-height:100vh; display:flex; flex-direction:column; }
+  nav { background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.08); padding:14px 28px; display:flex; justify-content:space-between; align-items:center; }
+  .brand { font-weight:700; font-size:1.15rem; }
+  .brand span { color:#45597c; }
+  #scorechip { background:#eef1f8; border-radius:20px; padding:6px 16px; font-size:.9rem; }
+  #scorechip b { color:#1a8f3c; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; padding:24px; }
+  .card { background:#fff; border-radius:18px; box-shadow:0 8px 30px rgba(69,89,124,.12); max-width:600px; width:100%; padding:44px 40px; text-align:center; }
+  .label { text-transform:uppercase; letter-spacing:2px; font-size:.72rem; color:#8a93a6; margin-bottom:14px; }
+  #question { font-size:1.6rem; font-weight:600; margin:0 0 30px; min-height:72px; display:flex; align-items:center; justify-content:center; }
+  #mic { width:96px; height:96px; border-radius:50%; border:none; background:#45597c; color:#fff; font-size:38px; cursor:pointer; box-shadow:0 6px 18px rgba(69,89,124,.35); transition:transform .15s, background .2s; }
+  #mic:hover { transform:scale(1.05); }
+  #mic.listening { background:#d33c3c; animation:pulse 1s infinite; }
+  @keyframes pulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.09)} }
+  #heard { margin-top:20px; color:#6b7385; font-style:italic; min-height:24px; }
+  #verdict { font-size:1.25rem; font-weight:700; min-height:34px; margin-top:8px; }
+  #verdict.good { color:#1a8f3c; }
+  #verdict.bad { color:#c22525; }
+  #bottombar { display:flex; gap:12px; justify-content:center; margin-top:26px; }
+  button.ctl { border:1px solid #ccd3e0; background:#fff; border-radius:10px; padding:10px 22px; font-size:.95rem; cursor:pointer; }
+  button.ctl:hover { background:#f0f3fa; }
+  footer { text-align:center; padding:16px; color:#aab2c2; font-size:.8rem; }
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand">🎤 Speak<span>Easy</span></div>
+  <div id="scorechip">Score: <b id="score">0</b> / <span id="total">0</span></div>
+</nav>
+
+<main>
+  <div class="card">
+    <div class="label">Listen, then answer out loud</div>
+    <h1 id="question">Press Start to begin</h1>
+
+    <button id="mic" title="Answer by voice">🎙</button>
+    <div id="heard">​</div>
+    <div id="verdict"></div>
+
+    <div id="bottombar">
+      <button class="ctl" id="startstop">▶ Start</button>
+      <button class="ctl" id="repeat">🔁 Repeat question</button>
+      <button class="ctl" id="reveal">👁 Show answer</button>
+      <button class="ctl" id="reset">♻ Reset score</button>
+    </div>
+  </div>
+</main>
+
+<footer>CS50x Final Project — SpeakEasy · runs entirely offline in your browser</footer>
+
+<script>
+/* ---------- Deck ---------- */
+const DECK = [
+  { q:"What does malloc return when it fails?", a:"null" },
+  { q:"How many bits are in a byte?",           a:"8" },
+  { q:"Which data structure works last in, first out?", a:"a stack" },
+  { q:"What is binary search, in Big O notation?",      a:"log n" },
+  { q:"In C, what symbol marks a comment?",     a:"two forward slashes" },
+  { q:"What does CSS stand for?",               a:"cascading style sheets" },
+  { q:"What year did CS50 first teach Python alongside C?", a:"don't know" },
+  { q:"Name the protocol browsers use to request web pages.", a:"http" }
+];
+
+/* ---------- State ---------- */
+const NUMWORDS = { zero:"0", one:"1", two:"2", three:"3", four:"4", five:"5",
+                   six:"6", seven:"7", eight:"8", nine:"9", ten:"10" };
+let order = [], pos = 0, score = 0, answered = 0, running = false;
+let scoreData = JSON.parse(localStorage.getItem("se_score") || '{"score":0,"total":0}');
+
+/* ---------- Elements ---------- */
+const $ = id => document.getElementById(id);
+const qEl=$("question"), micEl=$("mic"), heardEl=$("heard"), verdictEl=$("verdict");
+
+/* ---------- Speech out ---------- */
+function speak(text, cb){
+  try{
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.95;
+    if(cb) u.onend = cb;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }catch(e){ if(cb) cb(); }
+}
+
+/* ---------- Matching ---------- */
+function normalize(s){
+  s = (s||"").toLowerCase().replace(/[.,!?;:]/g," ").replace(/\s+/g," ").trim();
+  for(const [w,d] of Object.entries(NUMWORDS)) s = s.replace(new RegExp("\\b"+w+"\\b","g"), d);
+  return s;
+}
+function isMatch(said, expected){
+  said = normalize(said); expected = normalize(expected);
+  if(!said) return false;
+  if(said.includes(expected) || expected.includes(said)) return true;
+  const words = expected.split(" ").filter(w=>w.length>1);
+  if(!words.length) return said===expected;
+  const hits = words.filter(w=>said.includes(w)).length;
+  return hits/words.length >= 0.6;
+}
+
+/* ---------- Flow ---------- */
+function shuffle(){ order = [...DECK.keys()].sort(()=>Math.random()-0.5); pos=0; }
+function current(){ return DECK[order[pos % order.length]]; }
+
+function askQuestion(){
+  const c = current();
+  verdictEl.textContent=""; verdictEl.className="";
+  heardEl.textContent="(speaker will read it — answer by voice)";
+  qEl.textContent = c.q;
+  speak("Question. " + c.q);
+}
+
+function updateChip(){
+  $("score").textContent = scoreData.score;
+  $("total").textContent = scoreData.total;
+}
+
+function giveFeedback(ok, said){
+  answered++;
+  if(ok) scoreData.score++;
+  scoreData.total++;
+  localStorage.setItem("se_score", JSON.stringify(scoreData));
+  updateChip();
+  verdictEl.textContent = ok ? "✅ Correct!" : "❌ Not quite — the answer was: " + current().a;
+  verdictEl.className = ok ? "good" : "bad";
+  speak(ok ? "Correct!" : "Not quite. The answer is " + current().a);
+  pos++;
+  setTimeout(()=>{ if(running) askQuestion(); }, 1800);
+}
+
+/* ---------- Recognition ---------- */
+function listen(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){
+    heardEl.textContent = "This browser has no speech recognition — use Chrome.";
+    return;
+  }
+  const rec = new SR();
+  rec.lang = "en-US"; rec.interimResults = false; rec.maxAlternatives = 3;
+  micEl.classList.add("listening");
+  heardEl.textContent = "🎧 Listening…";
+  rec.onresult = e=>{
+    micEl.classList.remove("listening");
+    const said = e.results[0][0].transcript;
+    heardEl.textContent = 'You said: "' + said + '"';
+    giveFeedback(isMatch(said, current().a), said);
+  };
+  rec.onerror = ev=>{
+    micEl.classList.remove("listening");
+    heardEl.textContent = ev.error==="not-allowed" ? "Microphone blocked — allow mic in the address bar." : "Didn't catch that — tap the mic again.";
+  };
+  rec.onend = ()=> micEl.classList.remove("listening");
+  rec.start();
+}
+
+/* ---------- Controls ---------- */
+$("mic").onclick = ()=>{ if(running) listen(); else $("startstop").click(); };
+
+$("startstop").onclick = ()=>{
+  running = !running;
+  if(running){
+    $("startstop").textContent = "⏸ Pause";
+    if(!order.length || pos>=order.length) shuffle();
+    askQuestion();
+  } else {
+    $("startstop").textContent = "▶ Start";
+    speechSynthesis.cancel();
+    heardEl.textContent="Paused.";
+  }
+};
+
+$("repeat").onclick = ()=>{ if(running) speak(current().q); };
+$("reveal").onclick = ()=>{
+  verdictEl.textContent = "💡 Answer: " + current().a;
+  verdictEl.className = "";
+};
+$("reset").onclick = ()=>{
+  scoreData={score:0,total:0};
+  localStorage.setItem("se_score", JSON.stringify(scoreData));
+  updateChip();
+};
+
+updateChip();
+</script>
+</body>
+</html>
